@@ -146,8 +146,9 @@ module Optimizely
       end
 
       def create_conversion_event_visitor(conversion_event)
-        revenue_value = Helpers::EventTagUtils.get_revenue_value(conversion_event.tags, @logger)
-        numeric_value = Helpers::EventTagUtils.get_numeric_value(conversion_event.tags, @logger)
+        tags = remove_non_finite_tags(conversion_event.tags)
+        revenue_value = Helpers::EventTagUtils.get_revenue_value(tags, @logger)
+        numeric_value = Helpers::EventTagUtils.get_numeric_value(tags, @logger)
         snapshot_event = Optimizely::SnapshotEvent.new(
           entity_id: conversion_event.event['id'],
           timestamp: conversion_event.timestamp,
@@ -155,7 +156,7 @@ module Optimizely
           key: conversion_event.event['key'],
           revenue: revenue_value,
           value: numeric_value,
-          tags: conversion_event.tags
+          tags: tags
         )
 
         snapshot = Optimizely::Snapshot.new(events: [snapshot_event.as_json])
@@ -166,6 +167,18 @@ module Optimizely
           attributes: conversion_event.visitor_attributes
         )
         visitor.as_json
+      end
+
+      def remove_non_finite_tags(event_tags)
+        # NaN and Infinity cannot be serialized to JSON and would make the whole batch fail.
+        return event_tags unless event_tags.is_a?(Hash)
+
+        event_tags.reject do |key, value|
+          next false unless value.is_a?(Float) && !value.finite?
+
+          @logger.log(Logger::WARN, "Event tag '#{key}' is not a finite number and will not be sent.")
+          true
+        end
       end
     end
   end
