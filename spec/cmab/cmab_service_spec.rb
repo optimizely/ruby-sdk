@@ -172,6 +172,84 @@ describe Optimizely::DefaultCmabService do
     end
   end
 
+  describe 'region forwarding' do
+    let(:expected_attributes) { {'66' => 25, '77' => 'USA'} }
+
+    before do
+      allow(mock_cmab_client).to receive(:fetch_decision).and_return('varR')
+      allow(mock_cmab_cache).to receive(:lookup).and_return(nil)
+      allow(mock_cmab_cache).to receive(:save)
+      allow(mock_project_config).to receive(:region).and_return('EU')
+    end
+
+    context 'when useRegion is true' do
+      let(:mock_experiment) { {'cmab' => {'attributeIds' => %w[66 77], 'useRegion' => true}} }
+
+      it 'passes the project config region to the client on cache miss' do
+        decision, = cmab_service.get_decision(mock_project_config, mock_user_context, rule_id, [])
+
+        expect(decision.variation_id).to eq('varR')
+        expect(mock_cmab_client).to have_received(:fetch_decision)
+          .with(rule_id, user_id, expected_attributes, decision.cmab_uuid, region: 'EU').once
+      end
+
+      it 'passes the project config region to the client when ignoring the cache' do
+        decision, = cmab_service.get_decision(
+          mock_project_config,
+          mock_user_context,
+          rule_id,
+          [Optimizely::Decide::OptimizelyDecideOption::IGNORE_CMAB_CACHE]
+        )
+
+        expect(mock_cmab_client).to have_received(:fetch_decision)
+          .with(rule_id, user_id, expected_attributes, decision.cmab_uuid, region: 'EU').once
+        expect(mock_cmab_cache).not_to have_received(:lookup)
+      end
+
+      it 'keeps the same cache key as non-region experiments' do
+        cmab_service.get_decision(mock_project_config, mock_user_context, rule_id, [])
+
+        expected_key = cmab_service.send(:get_cache_key, user_id, rule_id)
+        expect(mock_cmab_cache).to have_received(:save).with(expected_key, an_instance_of(Optimizely::CmabCacheValue))
+      end
+    end
+
+    context 'when useRegion is false' do
+      let(:mock_experiment) { {'cmab' => {'attributeIds' => %w[66 77], 'useRegion' => false}} }
+
+      it 'calls the client without a region on cache miss' do
+        decision, = cmab_service.get_decision(mock_project_config, mock_user_context, rule_id, [])
+
+        expect(mock_cmab_client).to have_received(:fetch_decision)
+          .with(rule_id, user_id, expected_attributes, decision.cmab_uuid).once
+        expect(mock_project_config).not_to have_received(:region)
+      end
+
+      it 'calls the client without a region when ignoring the cache' do
+        decision, = cmab_service.get_decision(
+          mock_project_config,
+          mock_user_context,
+          rule_id,
+          [Optimizely::Decide::OptimizelyDecideOption::IGNORE_CMAB_CACHE]
+        )
+
+        expect(mock_cmab_client).to have_received(:fetch_decision)
+          .with(rule_id, user_id, expected_attributes, decision.cmab_uuid).once
+        expect(mock_project_config).not_to have_received(:region)
+      end
+    end
+
+    context 'when useRegion is absent' do
+      it 'calls the client without a region' do
+        decision, = cmab_service.get_decision(mock_project_config, mock_user_context, rule_id, [])
+
+        expect(mock_cmab_client).to have_received(:fetch_decision)
+          .with(rule_id, user_id, expected_attributes, decision.cmab_uuid).once
+        expect(mock_project_config).not_to have_received(:region)
+      end
+    end
+  end
+
   describe '#filter_attributes' do
     it 'returns correct subset of attributes' do
       filtered = cmab_service.send(:filter_attributes, mock_project_config, mock_user_context, rule_id)
@@ -263,6 +341,21 @@ describe Optimizely::DefaultCmabService do
         user_id,
         attributes,
         decision.cmab_uuid
+      )
+    end
+
+    it 'forwards the region to the client when given' do
+      allow(mock_cmab_client).to receive(:fetch_decision).and_return('varX')
+      attributes = {'age' => 25}
+
+      decision = cmab_service.send(:fetch_decision, rule_id, user_id, attributes, 'EU')
+
+      expect(mock_cmab_client).to have_received(:fetch_decision).with(
+        rule_id,
+        user_id,
+        attributes,
+        decision.cmab_uuid,
+        region: 'EU'
       )
     end
   end

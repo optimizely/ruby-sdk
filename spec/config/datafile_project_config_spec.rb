@@ -1,7 +1,7 @@
 # frozen_string_literal: true
 
 #
-#    Copyright 2019-2021, Optimizely and contributors
+#    Copyright 2019-2021, 2026, Optimizely and contributors
 #
 #    Licensed under the Apache License, Version 2.0 (the "License");
 #    you may not use this file except in compliance with the License.
@@ -1106,7 +1106,7 @@ describe Optimizely::DatafileProjectConfig do
       project_config = Optimizely::DatafileProjectConfig.new(config_json, logger, error_handler)
 
       experiment = project_config.get_experiment_from_key('test_experiment')
-      expect(experiment['cmab']).to eq({'attributeIds' => %w[808797688 808797689], 'trafficAllocation' => 4000})
+      expect(experiment['cmab']).to eq({'attributeIds' => %w[808797688 808797689], 'trafficAllocation' => 4000, 'useRegion' => false})
 
       experiment2 = project_config.get_experiment_from_key('test_experiment_with_audience')
       expect(experiment2['cmab']).to eq(nil)
@@ -1126,7 +1126,7 @@ describe Optimizely::DatafileProjectConfig do
       config_json = JSON.dump(config_dict)
       project_config = Optimizely::DatafileProjectConfig.new(config_json, logger, error_handler)
       experiment = project_config.get_experiment_from_key('test_experiment')
-      expect(experiment['cmab']).to eq({})
+      expect(experiment['cmab']).to eq({'useRegion' => false})
     end
 
     it 'should handle cmab with only attributeIds' do
@@ -1135,7 +1135,7 @@ describe Optimizely::DatafileProjectConfig do
       config_json = JSON.dump(config_dict)
       project_config = Optimizely::DatafileProjectConfig.new(config_json, logger, error_handler)
       experiment = project_config.get_experiment_from_key('test_experiment')
-      expect(experiment['cmab']).to eq({'attributeIds' => %w[808797688]})
+      expect(experiment['cmab']).to eq({'attributeIds' => %w[808797688], 'useRegion' => false})
     end
 
     it 'should handle cmab with only trafficAllocation' do
@@ -1144,7 +1144,7 @@ describe Optimizely::DatafileProjectConfig do
       config_json = JSON.dump(config_dict)
       project_config = Optimizely::DatafileProjectConfig.new(config_json, logger, error_handler)
       experiment = project_config.get_experiment_from_key('test_experiment')
-      expect(experiment['cmab']).to eq({'trafficAllocation' => 1234})
+      expect(experiment['cmab']).to eq({'trafficAllocation' => 1234, 'useRegion' => false})
     end
 
     it 'should not affect other experiments when cmab is set' do
@@ -1154,6 +1154,99 @@ describe Optimizely::DatafileProjectConfig do
       project_config = Optimizely::DatafileProjectConfig.new(config_json, logger, error_handler)
       experiment2 = project_config.get_experiment_from_key('test_experiment_with_audience')
       expect(experiment2['cmab']).to eq(nil)
+    end
+
+    it 'should set useRegion to false and not add regionCmab when only cmab is present' do
+      config_dict = Marshal.load(Marshal.dump(OptimizelySpec::VALID_CONFIG_BODY))
+      config_dict['experiments'][0]['cmab'] = {'attributeIds' => %w[808797688], 'trafficAllocation' => 4000}
+      project_config = Optimizely::DatafileProjectConfig.new(JSON.dump(config_dict), logger, error_handler)
+
+      experiment = project_config.get_experiment_from_key('test_experiment')
+      expect(experiment['cmab']).to eq({'attributeIds' => %w[808797688], 'trafficAllocation' => 4000, 'useRegion' => false})
+      expect(experiment).not_to have_key('regionCmab')
+    end
+
+    it 'should copy regionCmab into cmab with useRegion true when only regionCmab is present' do
+      config_dict = Marshal.load(Marshal.dump(OptimizelySpec::VALID_CONFIG_BODY))
+      config_dict['experiments'][0]['regionCmab'] = {'attributeIds' => %w[808797689], 'trafficAllocation' => 2500}
+      project_config = Optimizely::DatafileProjectConfig.new(JSON.dump(config_dict), logger, error_handler)
+
+      expected_cmab = {'attributeIds' => %w[808797689], 'trafficAllocation' => 2500, 'useRegion' => true}
+      experiment = project_config.get_experiment_from_key('test_experiment')
+      expect(experiment['cmab']).to eq(expected_cmab)
+      expect(experiment).not_to have_key('regionCmab')
+      expect(project_config.experiment_id_map['111127']['cmab']).to eq(expected_cmab)
+      expect(project_config.experiment_id_map['111127']).not_to have_key('regionCmab')
+    end
+
+    it 'should prefer regionCmab over cmab when both are present' do
+      config_dict = Marshal.load(Marshal.dump(OptimizelySpec::VALID_CONFIG_BODY))
+      config_dict['experiments'][0]['cmab'] = {'attributeIds' => %w[808797688], 'trafficAllocation' => 4000}
+      config_dict['experiments'][0]['regionCmab'] = {'attributeIds' => %w[808797689], 'trafficAllocation' => 2500}
+      project_config = Optimizely::DatafileProjectConfig.new(JSON.dump(config_dict), logger, error_handler)
+
+      experiment = project_config.get_experiment_from_key('test_experiment')
+      expect(experiment['cmab']).to eq({'attributeIds' => %w[808797689], 'trafficAllocation' => 2500, 'useRegion' => true})
+      expect(experiment).not_to have_key('regionCmab')
+    end
+
+    it 'should treat a null regionCmab as absent' do
+      config_dict = Marshal.load(Marshal.dump(OptimizelySpec::VALID_CONFIG_BODY))
+      config_dict['experiments'][0]['cmab'] = {'attributeIds' => %w[808797688], 'trafficAllocation' => 4000}
+      config_dict['experiments'][0]['regionCmab'] = nil
+      project_config = Optimizely::DatafileProjectConfig.new(JSON.dump(config_dict), logger, error_handler)
+
+      experiment = project_config.get_experiment_from_key('test_experiment')
+      expect(experiment['cmab']).to eq({'attributeIds' => %w[808797688], 'trafficAllocation' => 4000, 'useRegion' => false})
+      expect(experiment).not_to have_key('regionCmab')
+    end
+
+    it 'should normalize cmab and regionCmab for experiments inside a group' do
+      config_dict = Marshal.load(Marshal.dump(OptimizelySpec::VALID_CONFIG_BODY))
+      config_dict['groups'][0]['experiments'][0]['regionCmab'] = {'attributeIds' => %w[808797689], 'trafficAllocation' => 2500}
+      config_dict['groups'][0]['experiments'][1]['cmab'] = {'attributeIds' => %w[808797688], 'trafficAllocation' => 4000}
+      project_config = Optimizely::DatafileProjectConfig.new(JSON.dump(config_dict), logger, error_handler)
+
+      region_experiment = project_config.get_experiment_from_key('group1_exp1')
+      expect(region_experiment['groupId']).to eq('101')
+      expect(region_experiment['cmab']).to eq({'attributeIds' => %w[808797689], 'trafficAllocation' => 2500, 'useRegion' => true})
+      expect(region_experiment).not_to have_key('regionCmab')
+      expect(project_config.experiment_id_map['133331']['cmab']['useRegion']).to eq(true)
+
+      default_experiment = project_config.experiment_id_map['133332']
+      expect(default_experiment['cmab']).to eq({'attributeIds' => %w[808797688], 'trafficAllocation' => 4000, 'useRegion' => false})
+      expect(default_experiment).not_to have_key('regionCmab')
+    end
+
+    it 'should pass JSON schema validation with top-level region and a regionCmab experiment' do
+      config_dict = Marshal.load(Marshal.dump(OptimizelySpec::VALID_CONFIG_BODY))
+      config_dict['region'] = 'EU'
+      config_dict['experiments'][0]['regionCmab'] = {'attributeIds' => %w[808797689], 'trafficAllocation' => 2500}
+
+      expect(Optimizely::Helpers::Validator.datafile_valid?(JSON.dump(config_dict))).to eq(true)
+    end
+
+    it 'should fail JSON schema validation when regionCmab is not an object' do
+      config_dict = Marshal.load(Marshal.dump(OptimizelySpec::VALID_CONFIG_BODY))
+      config_dict['experiments'][0]['regionCmab'] = 'invalid'
+
+      expect(Optimizely::Helpers::Validator.datafile_valid?(JSON.dump(config_dict))).to eq(false)
+    end
+
+    it 'should pass JSON schema validation when region is null and default to US' do
+      config_dict = Marshal.load(Marshal.dump(OptimizelySpec::VALID_CONFIG_BODY))
+      config_dict['region'] = nil
+
+      expect(Optimizely::Helpers::Validator.datafile_valid?(JSON.dump(config_dict))).to eq(true)
+      project_config = Optimizely::DatafileProjectConfig.new(JSON.dump(config_dict), logger, error_handler)
+      expect(project_config.region).to eq('US')
+    end
+
+    it 'should fail JSON schema validation when region is not a string' do
+      config_dict = Marshal.load(Marshal.dump(OptimizelySpec::VALID_CONFIG_BODY))
+      config_dict['region'] = 123
+
+      expect(Optimizely::Helpers::Validator.datafile_valid?(JSON.dump(config_dict))).to eq(false)
     end
   end
 

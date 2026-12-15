@@ -1,7 +1,7 @@
 # frozen_string_literal: true
 
 #
-#    Copyright 2025 Optimizely and contributors
+#    Copyright 2025, 2026 Optimizely and contributors
 #
 #    Licensed under the Apache License, Version 2.0 (the "License");
 #    you may not use this file except in compliance with the License.
@@ -243,6 +243,108 @@ describe Optimizely::DefaultCmabClient do
       expect(result).to eq('fallback123')
       expect(WebMock).to have_requested(:post, expected_url)
                      .with(body: expected_body_for_webmock, headers: expected_headers).once
+    end
+
+    it 'should use the region endpoint' do
+      eu_url = "https://eu.prediction.cmab.optimizely.com/predict/#{rule_id}"
+      WebMock.stub_request(:post, eu_url)
+             .with(body: expected_body_for_webmock, headers: expected_headers)
+             .to_return(status: 200, body: {'predictions' => [{'variation_id' => 'eu123'}]}.to_json, headers: {'Content-Type' => 'application/json'})
+
+      result = client_with_empty_endpoint.fetch_decision(rule_id, user_id, attributes, cmab_uuid, region: 'EU')
+
+      expect(result).to eq('eu123')
+      expect(WebMock).to have_requested(:post, eu_url).once
+    end
+  end
+
+  context 'when selecting the prediction endpoint by region' do
+    let(:client) { described_class.new(http_client: nil, retry_config: Optimizely::CmabRetryConfig.new(max_retries: 0), logger: spy_logger) }
+    let(:us_url) { "https://prediction.cmab.optimizely.com/predict/#{rule_id}" }
+    let(:eu_url) { "https://eu.prediction.cmab.optimizely.com/predict/#{rule_id}" }
+    let(:success_response) { {status: 200, body: {'predictions' => [{'variation_id' => 'abc123'}]}.to_json, headers: {'Content-Type' => 'application/json'}} }
+
+    before do
+      WebMock.stub_request(:post, us_url).with(body: expected_body_for_webmock, headers: expected_headers).to_return(success_response)
+      WebMock.stub_request(:post, eu_url).with(body: expected_body_for_webmock, headers: expected_headers).to_return(success_response)
+    end
+
+    it 'should use the US endpoint when no region is given' do
+      expect(client.fetch_decision(rule_id, user_id, attributes, cmab_uuid)).to eq('abc123')
+
+      expect(WebMock).to have_requested(:post, us_url).once
+      expect(WebMock).not_to have_requested(:post, eu_url)
+    end
+
+    it 'should use the US endpoint for region US' do
+      expect(client.fetch_decision(rule_id, user_id, attributes, cmab_uuid, region: 'US')).to eq('abc123')
+
+      expect(WebMock).to have_requested(:post, us_url).once
+      expect(WebMock).not_to have_requested(:post, eu_url)
+    end
+
+    it 'should use the EU endpoint for region EU' do
+      expect(client.fetch_decision(rule_id, user_id, attributes, cmab_uuid, region: 'EU')).to eq('abc123')
+
+      expect(WebMock).to have_requested(:post, eu_url).once
+      expect(WebMock).not_to have_requested(:post, us_url)
+    end
+
+    it 'should match the region case-insensitively' do
+      expect(client.fetch_decision(rule_id, user_id, attributes, cmab_uuid, region: 'eu')).to eq('abc123')
+
+      expect(WebMock).to have_requested(:post, eu_url).once
+      expect(WebMock).not_to have_requested(:post, us_url)
+    end
+
+    it 'should fall back to the default endpoint for an unknown region' do
+      expect(client.fetch_decision(rule_id, user_id, attributes, cmab_uuid, region: 'APAC')).to eq('abc123')
+
+      expect(WebMock).to have_requested(:post, us_url).once
+      expect(WebMock).not_to have_requested(:post, eu_url)
+    end
+
+    it 'should fall back to the default endpoint for a nil region' do
+      expect(client.fetch_decision(rule_id, user_id, attributes, cmab_uuid, region: nil)).to eq('abc123')
+
+      expect(WebMock).to have_requested(:post, us_url).once
+      expect(WebMock).not_to have_requested(:post, eu_url)
+    end
+
+    it 'should use the region endpoint on every retry attempt' do
+      retry_client = described_class.new(http_client: nil, retry_config: retry_config, logger: spy_logger)
+      WebMock.stub_request(:post, eu_url)
+             .with(body: expected_body_for_webmock, headers: expected_headers)
+             .to_return({status: 500}, success_response)
+
+      expect(retry_client.fetch_decision(rule_id, user_id, attributes, cmab_uuid, region: 'EU')).to eq('abc123')
+
+      expect(WebMock).to have_requested(:post, eu_url).twice
+      expect(WebMock).not_to have_requested(:post, us_url)
+    end
+  end
+
+  context 'when a custom prediction endpoint is configured with a region' do
+    let(:custom_endpoint) { 'https://custom.endpoint.com/predict/%s' }
+    let(:custom_url) { "https://custom.endpoint.com/predict/#{rule_id}" }
+    let(:client) { described_class.new(http_client: nil, retry_config: Optimizely::CmabRetryConfig.new(max_retries: 0), logger: spy_logger, prediction_endpoint: custom_endpoint) }
+
+    before do
+      WebMock.stub_request(:post, custom_url)
+             .with(body: expected_body_for_webmock, headers: expected_headers)
+             .to_return(status: 200, body: {'predictions' => [{'variation_id' => 'custom123'}]}.to_json, headers: {'Content-Type' => 'application/json'})
+    end
+
+    it 'should use the custom endpoint instead of the EU endpoint' do
+      expect(client.fetch_decision(rule_id, user_id, attributes, cmab_uuid, region: 'EU')).to eq('custom123')
+
+      expect(WebMock).to have_requested(:post, custom_url).once
+    end
+
+    it 'should use the custom endpoint when no region is given' do
+      expect(client.fetch_decision(rule_id, user_id, attributes, cmab_uuid)).to eq('custom123')
+
+      expect(WebMock).to have_requested(:post, custom_url).once
     end
   end
 end

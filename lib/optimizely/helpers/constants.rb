@@ -213,6 +213,9 @@ module Optimizely
                 'cmab' => {
                   'type' => 'object'
                 },
+                'regionCmab' => {
+                  'type' => 'object'
+                },
                 'type' => {
                   'type' => %w[string null]
                 },
@@ -302,6 +305,9 @@ module Optimizely
           },
           'revision' => {
             'type' => 'string'
+          },
+          'region' => {
+            'type' => %w[string null]
           },
           'integrations' => {
             'type' => 'array',
@@ -534,6 +540,13 @@ module Optimizely
 
       CMAB_FETCH_FAILED = 'CMAB decision fetch failed (%s).'
       INVALID_CMAB_FETCH_RESPONSE = 'Invalid CMAB fetch response'
+
+      CMAB_PREDICTION_ENDPOINTS = {
+        'US' => 'https://prediction.cmab.optimizely.com/predict/%s',
+        'EU' => 'https://eu.prediction.cmab.optimizely.com/predict/%s'
+      }.freeze
+
+      DEFAULT_CMAB_PREDICTION_ENDPOINT = CMAB_PREDICTION_ENDPOINTS['US']
     end
   end
 end

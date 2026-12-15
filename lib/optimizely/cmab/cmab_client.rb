@@ -1,7 +1,7 @@
 # frozen_string_literal: true
 
 #
-#    Copyright 2025 Optimizely and contributors
+#    Copyright 2025, 2026 Optimizely and contributors
 #
 #    Licensed under the Apache License, Version 2.0 (the "License");
 #    you may not use this file except in compliance with the License.
@@ -54,24 +54,25 @@ module Optimizely
       @http_client = http_client || DefaultHttpClient.new
       @retry_config = retry_config || CmabRetryConfig.new
       @logger = logger || NoOpLogger.new
-      @prediction_endpoint = if prediction_endpoint.to_s.strip.empty?
-                               'https://prediction.cmab.optimizely.com/predict/%s'
-                             else
-                               prediction_endpoint
-                             end
+      @prediction_endpoint = prediction_endpoint.to_s.strip.empty? ? nil : prediction_endpoint
     end
 
-    def fetch_decision(rule_id, user_id, attributes, cmab_uuid, timeout: MAX_WAIT_TIME)
+    def fetch_decision(rule_id, user_id, attributes, cmab_uuid, region: 'US', timeout: MAX_WAIT_TIME)
       # Fetches a decision from the CMAB service.
       # Args:
       #   rule_id: The rule ID for the experiment.
       #   user_id: The user ID for the request.
       #   attributes: User attributes for the request.
       #   cmab_uuid: Unique identifier for the CMAB request.
+      #   region: Region used to select the prediction endpoint when no custom endpoint is configured.
       #   timeout: Maximum wait time for the request to respond in seconds. (default is 10 seconds).
       # Returns:
       #   The variation ID.
-      url = format(@prediction_endpoint, rule_id)
+      endpoint = @prediction_endpoint ||
+                 Optimizely::Helpers::Constants::CMAB_PREDICTION_ENDPOINTS.fetch(
+                   region.to_s.upcase, Optimizely::Helpers::Constants::DEFAULT_CMAB_PREDICTION_ENDPOINT
+                 )
+      url = format(endpoint, rule_id)
       cmab_attributes = attributes.map { |key, value| {'id' => key.to_s, 'value' => value, 'type' => 'custom_attribute'} }
 
       request_body = {

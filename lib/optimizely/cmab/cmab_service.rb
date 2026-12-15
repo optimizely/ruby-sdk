@@ -1,7 +1,7 @@
 # frozen_string_literal: true
 
 #
-#    Copyright 2025 Optimizely and contributors
+#    Copyright 2025, 2026 Optimizely and contributors
 #
 #    Licensed under the Apache License, Version 2.0 (the "License");
 #    you may not use this file except in compliance with the License.
@@ -88,13 +88,14 @@ module Optimizely
       # @return [CmabDecision] The decision object containing variation_id and cmab_uuid.
 
       filtered_attributes = filter_attributes(project_config, user_context, rule_id)
+      region = cmab_region(project_config, rule_id)
       reasons = []
 
       if options&.include?(Decide::OptimizelyDecideOption::IGNORE_CMAB_CACHE)
         reason = "Ignoring CMAB cache for user '#{user_context.user_id}' and rule '#{rule_id}'"
         @logger.log(Logger::DEBUG, reason)
         reasons << reason
-        cmab_decision = fetch_decision(rule_id, user_context.user_id, filtered_attributes)
+        cmab_decision = fetch_decision(rule_id, user_context.user_id, filtered_attributes, region)
         return [cmab_decision, reasons]
       end
 
@@ -135,7 +136,7 @@ module Optimizely
         reasons << reason
       end
 
-      cmab_decision = fetch_decision(rule_id, user_context.user_id, filtered_attributes)
+      cmab_decision = fetch_decision(rule_id, user_context.user_id, filtered_attributes, region)
       reason = "CMAB decision is #{cmab_decision.to_h}"
       @logger.log(Logger::DEBUG, reason)
       reasons << reason
@@ -149,7 +150,7 @@ module Optimizely
       [cmab_decision, reasons]
     end
 
-    def fetch_decision(rule_id, user_id, attributes)
+    def fetch_decision(rule_id, user_id, attributes, region = nil)
       # Fetches a decision for a given rule and user, along with user attributes.
       #
       # Generates a unique UUID for the decision request, then delegates to the CMAB client
@@ -159,10 +160,25 @@ module Optimizely
       # @param rule_id [String] The identifier for the rule to evaluate.
       # @param user_id [String] The identifier for the user.
       # @param attributes [Hash] A hash of user attributes to be used in decision making.
+      # @param region [String, nil] Region forwarded to the client; omitted so the client applies its default when nil.
       # @return [CmabDecision] The decision object containing the variation ID and UUID.
       cmab_uuid = SecureRandom.uuid
-      variation_id = @cmab_client.fetch_decision(rule_id, user_id, attributes, cmab_uuid)
+      variation_id = if region.nil?
+                       @cmab_client.fetch_decision(rule_id, user_id, attributes, cmab_uuid)
+                     else
+                       @cmab_client.fetch_decision(rule_id, user_id, attributes, cmab_uuid, region: region)
+                     end
       CmabDecision.new(variation_id: variation_id, cmab_uuid: cmab_uuid)
+    end
+
+    def cmab_region(project_config, rule_id)
+      experiment = project_config.experiment_id_map[rule_id]
+      return nil unless experiment.is_a?(Hash)
+
+      cmab = experiment['cmab']
+      return nil unless cmab.is_a?(Hash) && cmab['useRegion'] == true
+
+      project_config.region
     end
 
     def filter_attributes(project_config, user_context, rule_id)
