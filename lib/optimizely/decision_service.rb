@@ -693,6 +693,14 @@ module Optimizely
       decide_reasons = []
       user_id = user_context.user_id
 
+      cmab = experiment['cmab']
+      if cmab.is_a?(Hash) && cmab['useRegion'] == true && !cmab_region_supported?(project_config.region)
+        message = "CMAB experiment \"#{experiment['key']}\" has unsupported region \"#{project_config.region}\". Skipping CMAB decision."
+        @logger.log(Logger::ERROR, message)
+        decide_reasons.push(message)
+        return CmabDecisionResult.new(false, nil, decide_reasons)
+      end
+
       # Check if user is in CMAB traffic allocation
       bucketed_entity_id, bucket_reasons = @bucketer.bucket_to_entity_id(
         project_config, experiment, bucketing_id, user_id
@@ -718,6 +726,12 @@ module Optimizely
         @logger&.log(Logger::ERROR, "#{error_message} #{e}")
         CmabDecisionResult.new(true, nil, decide_reasons)
       end
+    end
+
+    def cmab_region_supported?(region)
+      return true if region.nil? || region.to_s.empty?
+
+      Helpers::Constants::CMAB_PREDICTION_ENDPOINTS.key?(region.to_s.upcase)
     end
 
     def get_whitelisted_variation_id(project_config, experiment_id, user_id)

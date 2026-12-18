@@ -1264,5 +1264,142 @@ describe Optimizely::DecisionService do
         expect(user_profile_tracker).to have_received(:update_user_profile).with('111127', '111129')
       end
     end
+
+    describe 'region handling' do
+      let(:use_region) { true }
+      let(:region_cmab_experiment) do
+        {
+          'id' => '111150',
+          'key' => 'cmab_experiment',
+          'status' => 'Running',
+          'layerId' => '111150',
+          'audienceIds' => [],
+          'forcedVariations' => {},
+          'variations' => [
+            {'id' => '111151', 'key' => 'variation_1'},
+            {'id' => '111152', 'key' => 'variation_2'}
+          ],
+          'trafficAllocation' => [],
+          'cmab' => {'trafficAllocation' => 10_000, 'useRegion' => use_region}
+        }
+      end
+      let(:region_user_context) { project_instance.create_user_context('test_user', {}) }
+      let(:unsupported_region_message) { 'CMAB experiment "cmab_experiment" has unsupported region "APAC". Skipping CMAB decision.' }
+
+      before do
+        allow(config).to receive(:get_experiment_from_id).with('111150').and_return(region_cmab_experiment)
+        allow(config).to receive(:experiment_running?).with(region_cmab_experiment).and_return(true)
+        allow(Optimizely::Audience).to receive(:user_meets_audience_conditions?).and_return([true, []])
+        allow(decision_service.bucketer).to receive(:bucket_to_entity_id).and_return(['$', []])
+        allow(spy_cmab_service).to receive(:get_decision)
+          .and_return([Optimizely::CmabDecision.new(variation_id: '111151', cmab_uuid: 'region-cmab-uuid'), []])
+        allow(config).to receive(:get_variation_from_id_by_experiment_id)
+          .with('111150', '111151')
+          .and_return({'id' => '111151', 'key' => 'variation_1'})
+      end
+
+      it 'should skip the CMAB service and log an error when the region is unsupported' do
+        allow(config).to receive(:region).and_return('APAC')
+
+        variation_result = decision_service.get_variation(config, '111150', region_user_context)
+
+        expect(variation_result.error).to eq(false)
+        expect(variation_result.variation_id).to be_nil
+        expect(variation_result.cmab_uuid).to be_nil
+        expect(variation_result.reasons).to include(unsupported_region_message)
+        expect(spy_logger).to have_received(:log).with(Logger::ERROR, unsupported_region_message)
+        expect(spy_cmab_service).not_to have_received(:get_decision)
+        expect(decision_service.bucketer).not_to have_received(:bucket_to_entity_id)
+      end
+
+      ['US', 'us', 'EU', 'eu', nil, ''].each do |supported_region|
+        it "should call the CMAB service when the region is #{supported_region.inspect}" do
+          allow(config).to receive(:region).and_return(supported_region)
+
+          variation_result = decision_service.get_variation(config, '111150', region_user_context)
+
+          expect(variation_result.error).to eq(false)
+          expect(variation_result.variation_id).to eq('111151')
+          expect(variation_result.cmab_uuid).to eq('region-cmab-uuid')
+          expect(spy_cmab_service).to have_received(:get_decision).with(config, region_user_context, '111150', []).once
+          expect(spy_logger).not_to have_received(:log).with(Logger::ERROR, a_string_including('unsupported region'))
+        end
+      end
+
+      context 'when useRegion is false' do
+        let(:use_region) { false }
+
+        it 'should call the CMAB service even when the region is unsupported' do
+          allow(config).to receive(:region).and_return('APAC')
+
+          variation_result = decision_service.get_variation(config, '111150', region_user_context)
+
+          expect(variation_result.error).to eq(false)
+          expect(variation_result.variation_id).to eq('111151')
+          expect(spy_cmab_service).to have_received(:get_decision).with(config, region_user_context, '111150', []).once
+          expect(spy_logger).not_to have_received(:log).with(Logger::ERROR, a_string_including('unsupported region'))
+        end
+      end
+
+      it 'should return the whitelisted variation for an unsupported region experiment' do
+        allow(config).to receive(:region).and_return('APAC')
+        allow(decision_service).to receive(:get_whitelisted_variation_id)
+          .with(config, '111150', 'test_user')
+          .and_return(['111152', "User 'test_user' is whitelisted into variation 'variation_2' of experiment '111150'."])
+
+        variation_result = decision_service.get_variation(config, '111150', region_user_context)
+
+        expect(variation_result.variation_id).to eq('111152')
+        expect(variation_result.error).to eq(false)
+        expect(spy_cmab_service).not_to have_received(:get_decision)
+        expect(spy_logger).not_to have_received(:log).with(Logger::ERROR, a_string_including('unsupported region'))
+      end
+    end
+
+    describe 'region handling with forced variation' do
+      it 'should return the forced variation for an unsupported region experiment' do
+        real_experiment = config.get_experiment_from_key('test_experiment')
+        cmab_experiment = real_experiment.dup
+        cmab_experiment['cmab'] = {'trafficAllocation' => 10_000, 'useRegion' => true}
+        user_context = project_instance.create_user_context('test_user', {})
+
+        decision_service.set_forced_variation(config, 'test_experiment', 'test_user', 'variation')
+        allow(config).to receive(:get_experiment_from_id).with('111127').and_return(cmab_experiment)
+        allow(config).to receive(:experiment_running?).with(cmab_experiment).and_return(true)
+        allow(config).to receive(:region).and_return('APAC')
+
+        variation_result = decision_service.get_variation(config, '111127', user_context)
+
+        expect(variation_result.variation_id).to eq('111129')
+        expect(variation_result.error).to eq(false)
+        expect(spy_cmab_service).not_to have_received(:get_decision)
+        expect(spy_logger).not_to have_received(:log).with(Logger::ERROR, a_string_including('unsupported region'))
+      end
+    end
+
+    describe 'region handling at the feature level' do
+      it 'should fall through to the rollout when a regionCmab rule has an unsupported region' do
+        config_dict = Marshal.load(Marshal.dump(OptimizelySpec::VALID_CONFIG_BODY))
+        config_dict['region'] = 'APAC'
+        region_experiment = config_dict['experiments'].find { |exp| exp['id'] == '122235' }
+        region_experiment['regionCmab'] = {'attributeIds' => [], 'trafficAllocation' => 10_000}
+        rollout_rule = config_dict['rollouts'].find { |rollout| rollout['id'] == '166661' }['experiments'].find { |rule| rule['id'] == '177779' }
+        rollout_rule['trafficAllocation'] = [{'entityId' => '177780', 'endOfRange' => 10_000}]
+        region_config = Optimizely::DatafileProjectConfig.new(JSON.dump(config_dict), spy_logger, error_handler)
+        allow(spy_user_profile_service).to receive(:lookup).and_return(nil)
+
+        feature_flag = region_config.feature_flag_key_map['string_single_variable_feature']
+        user_context = project_instance.create_user_context('test_user', {})
+        decision_result = decision_service.get_variation_for_feature(region_config, feature_flag, user_context)
+
+        expect(decision_result.error).to eq(false)
+        expect(decision_result.decision.source).to eq(Optimizely::DecisionService::DECISION_SOURCES['ROLLOUT'])
+        expect(decision_result.decision.variation['id']).to eq('177780')
+        expect(decision_result.reasons).to include(
+          'CMAB experiment "test_experiment_with_feature_rollout" has unsupported region "APAC". Skipping CMAB decision.'
+        )
+        expect(spy_cmab_service).not_to have_received(:get_decision)
+      end
+    end
   end
 end

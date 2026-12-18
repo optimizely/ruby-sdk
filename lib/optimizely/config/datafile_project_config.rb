@@ -1,6 +1,6 @@
 # frozen_string_literal: true
 
-#    Copyright 2019-2022, Optimizely and contributors
+#    Copyright 2019-2022, 2026, Optimizely and contributors
 #
 #    Licensed under the Apache License, Version 2.0 (the "License");
 #    you may not use this file except in compliance with the License.
@@ -99,9 +99,11 @@ module Optimizely
       end
       @event_key_map = generate_key_map(@events, 'key')
       @group_id_map = generate_key_map(@groups, 'id')
+      @experiments.each { |exp| normalize_cmab_config(exp) }
       @group_id_map.each do |key, group|
         exps = group.fetch('experiments')
         exps.each do |exp|
+          normalize_cmab_config(exp)
           @experiments.push(exp.merge('groupId' => key))
         end
       end
@@ -697,6 +699,15 @@ module Optimizely
     end
 
     private
+
+    def normalize_cmab_config(experiment)
+      if experiment['regionCmab'].is_a?(Hash)
+        experiment['cmab'] = experiment['regionCmab'].merge('useRegion' => true)
+      elsif experiment['cmab'].is_a?(Hash)
+        experiment['cmab'] = experiment['cmab'].merge('useRegion' => false)
+      end
+      experiment.delete('regionCmab')
+    end
 
     def get_everyone_else_variation(feature_flag)
       # Get the "everyone else" variation for a feature flag.

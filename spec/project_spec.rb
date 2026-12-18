@@ -4404,6 +4404,116 @@ describe 'Optimizely' do
         expect(metadata[:variation_key]).to eq('Fred')
         expect(metadata[:enabled]).to eq(true)
       end
+
+      describe 'with a regionCmab experiment' do
+        let(:region_flag_key) { 'string_single_variable_feature' }
+        let(:us_url) { 'https://prediction.cmab.optimizely.com/predict/122235' }
+        let(:eu_url) { 'https://eu.prediction.cmab.optimizely.com/predict/122235' }
+        let(:custom_url) { 'https://custom.endpoint.com/predict/122235' }
+        let(:cmab_success_response) do
+          {status: 200, body: {'predictions' => [{'variation_id' => '122237'}]}.to_json, headers: {'Content-Type' => 'application/json'}}
+        end
+        let(:decide_options) do
+          [
+            Optimizely::Decide::OptimizelyDecideOption::DISABLE_DECISION_EVENT,
+            Optimizely::Decide::OptimizelyDecideOption::INCLUDE_REASONS
+          ]
+        end
+
+        before do
+          stub_request(:post, us_url).to_return(cmab_success_response)
+          stub_request(:post, eu_url).to_return(cmab_success_response)
+          stub_request(:post, custom_url).to_return(cmab_success_response)
+        end
+
+        def region_datafile(region)
+          config_dict = Marshal.load(Marshal.dump(OptimizelySpec::VALID_CONFIG_BODY))
+          config_dict.delete('region')
+          config_dict['region'] = region unless region.nil?
+          experiment = config_dict['experiments'].find { |exp| exp['id'] == '122235' }
+          experiment['regionCmab'] = {'attributeIds' => [], 'trafficAllocation' => 10_000}
+          rollout_rule = config_dict['rollouts'].find { |rollout| rollout['id'] == '166661' }['experiments'].find { |rule| rule['id'] == '177779' }
+          rollout_rule['trafficAllocation'] = [{'entityId' => '177780', 'endOfRange' => 10_000}]
+          JSON.dump(config_dict)
+        end
+
+        def region_project(region, prediction_endpoint: nil)
+          cmab_client = Optimizely::DefaultCmabClient.new(
+            retry_config: Optimizely::CmabRetryConfig.new(max_retries: 0),
+            logger: spy_logger,
+            prediction_endpoint: prediction_endpoint
+          )
+          cmab_service = Optimizely::DefaultCmabService.new(Optimizely::LRUCache.new(10, 60), cmab_client, spy_logger)
+          Optimizely::Project.new(datafile: region_datafile(region), logger: spy_logger, error_handler: error_handler, cmab_service: cmab_service)
+        end
+
+        it 'should fetch the decision from the EU prediction endpoint when the datafile region is EU' do
+          project = region_project('EU')
+          decision = project.create_user_context('test_user').decide(region_flag_key, decide_options)
+          project.close
+
+          expect(decision.variation_key).to eq('variation')
+          expect(decision.rule_key).to eq('test_experiment_with_feature_rollout')
+          expect(decision.enabled).to eq(true)
+          expect(WebMock).to have_requested(:post, eu_url).once
+          expect(WebMock).not_to have_requested(:post, us_url)
+        end
+
+        it 'should fetch the decision from the US prediction endpoint when the datafile has no region' do
+          project = region_project(nil)
+          decision = project.create_user_context('test_user').decide(region_flag_key, decide_options)
+          project.close
+
+          expect(decision.variation_key).to eq('variation')
+          expect(decision.rule_key).to eq('test_experiment_with_feature_rollout')
+          expect(WebMock).to have_requested(:post, us_url).once
+          expect(WebMock).not_to have_requested(:post, eu_url)
+        end
+
+        it 'should use the custom prediction endpoint when one is configured and the region is EU' do
+          project = region_project('EU', prediction_endpoint: 'https://custom.endpoint.com/predict/%s')
+          decision = project.create_user_context('test_user').decide(region_flag_key, decide_options)
+          project.close
+
+          expect(decision.variation_key).to eq('variation')
+          expect(WebMock).to have_requested(:post, custom_url).once
+          expect(WebMock).not_to have_requested(:post, eu_url)
+          expect(WebMock).not_to have_requested(:post, us_url)
+        end
+
+        it 'should skip the CMAB request and fall through to the rollout for an unsupported region even with a custom endpoint' do
+          project = region_project('APAC', prediction_endpoint: 'https://custom.endpoint.com/predict/%s')
+          decision = project.create_user_context('test_user').decide(region_flag_key, decide_options)
+          project.close
+
+          unsupported_message = 'CMAB experiment "test_experiment_with_feature_rollout" has unsupported region "APAC". Skipping CMAB decision.'
+          expect(decision.rule_key).to eq('177779')
+          expect(decision.variation_key).to eq('177780')
+          expect(decision.enabled).to eq(true)
+          expect(decision.reasons).to include(unsupported_message)
+          expect(spy_logger).to have_received(:log).with(Logger::ERROR, unsupported_message)
+          expect(WebMock).not_to have_requested(:post, custom_url)
+          expect(WebMock).not_to have_requested(:post, eu_url)
+          expect(WebMock).not_to have_requested(:post, us_url)
+        end
+
+        it 'should return the forced decision for an unsupported region rule without logging an error' do
+          project = region_project('APAC')
+          user_context = project.create_user_context('test_user')
+          user_context.set_forced_decision(
+            Optimizely::OptimizelyUserContext::OptimizelyDecisionContext.new(region_flag_key, 'test_experiment_with_feature_rollout'),
+            Optimizely::OptimizelyUserContext::OptimizelyForcedDecision.new('control')
+          )
+          decision = user_context.decide(region_flag_key, decide_options)
+          project.close
+
+          expect(decision.rule_key).to eq('test_experiment_with_feature_rollout')
+          expect(decision.variation_key).to eq('control')
+          expect(spy_logger).not_to have_received(:log).with(Logger::ERROR, a_string_including('unsupported region'))
+          expect(WebMock).not_to have_requested(:post, eu_url)
+          expect(WebMock).not_to have_requested(:post, us_url)
+        end
+      end
     end
   end
 
