@@ -978,4 +978,28 @@ describe Optimizely::EventFactory do
       expect(first_event(log_event)[:entity_id]).to eq('111095')
     end
   end
+
+  it 'should omit non-finite number event tags so the payload can be serialized' do
+    event_tags = {
+      'revenue' => Float::INFINITY,
+      'value' => Float::NAN,
+      'nan_tag' => Float::NAN,
+      'negative_infinity_tag' => -Float::INFINITY,
+      'finite_tag' => 1.5
+    }
+    conversion_event = Optimizely::UserEventFactory.create_conversion_event(
+      project_config, event, 'test_user', nil, event_tags
+    )
+
+    log_event = Optimizely::EventFactory.create_log_event(conversion_event, spy_logger)
+    snapshot_event = log_event.params[:visitors][0][:snapshots][0][:events][0]
+
+    expect(snapshot_event[:tags]).to eq('finite_tag' => 1.5)
+    expect(snapshot_event).not_to include(:revenue, :value)
+    expect { log_event.params.to_json }.not_to raise_error
+    expect(event_tags.size).to eq(5)
+    expect(spy_logger).to have_received(:log).with(
+      Logger::WARN, "Event tag 'nan_tag' is not a finite number and will not be sent."
+    )
+  end
 end
